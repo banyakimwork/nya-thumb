@@ -1,32 +1,39 @@
-/* 캔버스 그리기 — 배경 → 딤 → 메인 문구 → 꾸밈 자막 순서 (PRD §6)
-   모든 좌표·크기는 1080×1920 기준. 미리보기와 저장본이 같은 캔버스를 쓴다. */
+
 
 const W = 1080, H = 1920;
-const ANCHOR = { top: 0.16, middle: 0.5, bottom: 0.78 };   // 위치 바로가기의 세로 중심 (실측 §4.4)
-const MAX_W = 0.96 * W;                                    // 화면 밖으로 넘칠 때만 자동 축소
+const ANCHOR = { top: 0.16, middle: 0.5, bottom: 0.78 };
+
+const TEMPLATES = {
+  bottom: { anchor: 'last', y: 1397, size: 158, dim: { on: true, pos: 'bottom', layers: 1, scaleY: 2, opacity: 1 } },
+  top:    { anchor: 'first', y: 428, size: 158, dim: { on: true, pos: 'top', layers: 1, scaleY: 1.75, opacity: 0.8 } },
+};
+const LEAD = 0.68;
+const FIXED_W = 0.86 * W;
+const INK = 0.5;
+const MAX_W = 0.96 * W;
 
 function fontStr(px, weight) {
   return `${Math.round(px)}px ${weight === 'R' ? 'NyjoaR' : 'NyjoaB'}`;
 }
 
-// 글자색이 어두우면 외곽선을 흰색으로 — 검정 글씨에 검정 외곽선은 안 보인다
 function strokeFor(hex) {
   const n = parseInt(hex.slice(1), 16);
   const l = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
   return l < 0.3 ? '#FFFFFF' : '#000000';
 }
 
-/* 글자 배열 + 글자별 스타일 → 줄·구간(run) 배치.
-   같은 색·같은 배율이 이어지면 한 구간으로 묶어 한 번에 그린다. */
 function layout(ctx, text, styles, o) {
   const chars = Array.from(text);
   const raw = [];
   let line = { runs: [], w: 0, maxPx: 0 };
+  const two = text.trim().includes('\n');
+  let row = 0;
   chars.forEach((ch, i) => {
-    if (ch === '\n') { raw.push(line); line = { runs: [], w: 0, maxPx: 0 }; return; }
+    if (ch === '\n') { row++; raw.push(line); line = { runs: [], w: 0, maxPx: 0 }; return; }
     const st = (styles && styles[i]) || {};
-    const px = o.size * (st.s || 1);
-    const color = st.c || null;
+    const lead = o.lead && two && row === 0;
+    const px = o.size * (st.s || 1) * (lead ? LEAD : 1);
+    const color = st.c || (lead && o.leadColor) || null;
     const last = line.runs[line.runs.length - 1];
     if (last && last.px === px && last.color === color) last.text += ch;
     else line.runs.push({ text: ch, px, color });
@@ -51,16 +58,14 @@ function layout(ctx, text, styles, o) {
   const gap = o.lineGap || 1.08;
   let h = 0;
   for (const l of lines) { l.h = l.maxPx * gap; h += l.h; }
-  return { lines, w: lines.reduce((m, l) => Math.max(m, l.w), 0), h };
+  return { lines, w: lines.reduce((m, l) => Math.max(m, l.w), 0), h, k };
 }
 
-/* 배치된 줄을 (cx, top)부터 그린다. 외곽선을 줄 전체에 먼저 깔고 채우기를 얹어야
-   옆 글자의 외곽선이 앞 글자를 덮지 않는다. */
 function drawBlock(ctx, L, cx, top, o) {
   let y = top;
   for (const l of L.lines) {
-    const base = y + (l.h - l.maxPx) / 2 + l.maxPx * 0.86;   // 큰 글자·작은 글자를 바닥선에 맞춤
-    const x0 = cx - l.w / 2;
+    const base = y + (l.h - l.maxPx) / 2 + l.maxPx * 0.86;
+    const x0 = o.align === 'left' ? cx - L.w / 2 : cx - l.w / 2;
     if (o.box) {
       const padX = l.maxPx * 0.22, padY = l.maxPx * 0.06;
       ctx.fillStyle = o.boxColor;
@@ -111,7 +116,6 @@ function drawBg(ctx, img, t) {
   ctx.drawImage(img, (W - dw) / 2 + t.x, (H - dh) / 2 + t.y, dw, dh);
 }
 
-// 딤 원본은 하단용(위 투명 → 아래 진함). 상단이면 상하 반전. 가로는 1080에 맞추고 세로만 늘린다 (PRD §4.2)
 function drawDim(ctx, dim, d) {
   if (!d.on || !dim) return;
   const h = W * dim.naturalHeight / dim.naturalWidth * d.scaleY;
@@ -129,19 +133,27 @@ function drawDim(ctx, dim, d) {
   }
 }
 
-/* 전체 그리기. 글자 레이어는 각자 위치(x, y = 덩어리 중심)·크기·기울기를 가진다.
-   반환값 = 손가락으로 집을 수 있는 영역 목록 (레이어 순서와 같음) */
+function fixedY(L, tpl) {
+  const first = L.lines[0], last = L.lines[L.lines.length - 1];
+  return tpl.anchor === 'first'
+    ? tpl.y - first.h * INK + L.h / 2
+    : tpl.y + last.h * (1 - INK) - L.h / 2;
+}
+
 function render(ctx, s, assets) {
   const hits = [];
   ctx.clearRect(0, 0, W, H);
   if (assets.bg) drawBg(ctx, assets.bg, s.bg); else drawPlaceholder(ctx);
   drawDim(ctx, assets.dim, s.dim);
 
+  const tpl = TEMPLATES[s.mode];
   s.texts.forEach((t, idx) => {
-    const o = { size: t.size, weight: t.weight, maxW: MAX_W, lineGap: 1.08, color: t.color,
+    const fixed = !!(tpl && t.title);
+    const o = { size: t.size, weight: t.weight, maxW: fixed ? FIXED_W : MAX_W, align: t.align, lead: t.lead, leadColor: t.leadColor, lineGap: t.lead ? 1.14 : 1.08, color: t.color,
                 stroke: t.box ? 0 : t.stroke, box: t.box, boxColor: t.boxColor };
     const L = layout(ctx, t.text, t.styles, o);
     if (!L.lines.length) { hits.push(null); return; }
+    if (fixed) { t.x = W / 2; t.y = fixedY(L, tpl); }
     ctx.save();
     ctx.translate(t.x, t.y);
     ctx.rotate((t.rot || 0) * Math.PI / 180);
@@ -149,12 +161,11 @@ function render(ctx, s, assets) {
     ctx.restore();
     const pad = Math.max(24, t.size * 0.2);
     hits.push({ idx, x: t.x - L.w / 2 - pad, y: t.y - L.h / 2 - pad / 2, w: L.w + pad * 2, h: L.h + pad,
-                cx: t.x, cy: t.y, rot: t.rot || 0 });
+                cx: t.x, cy: t.y, rot: t.rot || 0, k: L.k });
   });
   return hits;
 }
 
-// 고른 글자 표시 (저장본에는 안 들어가는 별도 캔버스에 그림)
 function drawSelection(octx, h) {
   octx.clearRect(0, 0, W, H);
   if (!h) return;
@@ -171,7 +182,6 @@ function drawSelection(octx, h) {
   octx.restore();
 }
 
-// 회전된 상자까지 고려한 집기 판정. 위에 그려진 것(나중 것)부터 본다
 function hitTest(hits, p) {
   for (let i = hits.length - 1; i >= 0; i--) {
     const h = hits[i];

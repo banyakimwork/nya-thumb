@@ -1,5 +1,4 @@
-/* 냐썸네일 — 상태·패널·손가락 조작·저장. 그리기는 render.js
-   글자는 레이어 여러 개. 레이어마다 글자·색·크기·외곽선·위치(x, y)·기울기를 따로 가진다. */
+
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -8,12 +7,10 @@ const LS_STATE = 'nyathumb.v2';
 const LS_PRESETS = 'nyathumb.presets';
 const LS_COLORS = 'nyathumb.colors';
 
-// 냐데이즈 릴스 20장 실측 (PRD §3.4)
 const PALETTE = ['#F5F23C', '#3CF028', '#A8F270', '#32F0C2', '#40EAEE', '#D96EF8', '#FA3840', '#F07C48', '#FFFFFF', '#111111'];
 const BOX_COLORS = ['#E05AA0', '#111111', '#FFFFFF', '#F5F23C', '#7B5CFF', '#32F0C2'];
 const MAX_LAYERS = 6;
 
-// 추가 버튼별 기본값 (실측 §4.4·§4.5)
 const KINDS = {
   text:   { text: '문구', color: '#F5F23C', size: 125, stroke: 6 },
   kicker: { text: '머리말', color: '#FFFFFF', size: 70, stroke: 5 },
@@ -24,13 +21,18 @@ const KINDS = {
 function newLayer(kind, over = {}) {
   const k = KINDS[kind];
   return { text: k.text, styles: [], color: k.color, size: k.size, stroke: k.stroke, weight: 'B',
+           align: 'center', lead: false, leadColor: '#32F0C2',
            box: !!k.box, boxColor: '#E05AA0', rot: k.rot || 0, x: W / 2, y: H * ANCHOR.middle, ...over };
 }
 
+const titleStyle = (mode) => ({ title: true, size: TEMPLATES[mode].size, stroke: 6, weight: 'B', rot: 0,
+                                box: false, align: 'left', lead: true });
+
 const fresh = () => ({
+  mode: 'bottom',
   bg: { x: 0, y: 0, z: 1 },
-  dim: { on: true, pos: 'bottom', layers: 1, scaleY: 1, opacity: 1, follow: true },
-  texts: [newLayer('text', { text: '안 후진 어른', color: '#D96EF8', y: H * ANCHOR.bottom })],
+  dim: { ...TEMPLATES.bottom.dim, follow: true },
+  texts: [newLayer('text', { text: '제목을 써 주세요', ...titleStyle('bottom') })],
   active: 0,
 });
 
@@ -39,13 +41,13 @@ function load(key, fallback) {
 }
 function store(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} }
 
-// 저장된 상태를 기본값 위에 덮어쓴다 (배경 사진은 저장하지 않음)
 const state = fresh();
 const saved = load(LS_STATE, null);
 if (saved) {
+  state.mode = TEMPLATES[saved.mode] ? saved.mode : 'free';
   Object.assign(state.dim, saved.dim);
-  if (Array.isArray(saved.texts)) state.texts = saved.texts;
-  state.active = Math.min(saved.active || 0, state.texts.length - 1);
+  if (Array.isArray(saved.texts)) state.texts = saved.texts.map((t) => ({ align: 'center', lead: false, leadColor: '#32F0C2', ...t }));
+  state.active = Math.max(0, Math.min(saved.active || 0, state.texts.length - 1));
 }
 state.texts.forEach(syncStyles);
 
@@ -57,8 +59,8 @@ let ready = false;
 let tab = 'bg';
 
 const cur = () => state.texts[state.active];
+const locked = (l) => !!(l && l.title && TEMPLATES[state.mode]);
 
-/* ---------- 경로 접근 ("dim.scaleY", "L.size" = 고른 글자) ---------- */
 function getP(p) {
   if (p.startsWith('L.')) { const l = cur(); return l ? l[p.slice(2)] : 0; }
   return p.split('.').reduce((o, k) => o[k], state);
@@ -70,7 +72,6 @@ function setP(p, v) {
   if (p === 'dim.pos') state.dim.follow = false;
 }
 
-/* ---------- 그리기 ---------- */
 let raf = 0, saveT = 0;
 function draw() {
   if (!ready || raf) return;
@@ -78,16 +79,50 @@ function draw() {
     raf = 0;
     hits = render(ctx, state, assets);
     drawSelection(octx, tab === 'text' ? hits[state.active] : null);
+    const h = hits[state.active];
+    $('#shrink-hint').hidden = !(h && h.k < 0.97);
   });
 }
 function changed() {
   draw();
   syncUI();
   clearTimeout(saveT);
-  saveT = setTimeout(() => store(LS_STATE, { dim: state.dim, texts: state.texts, active: state.active }), 300);
+  saveT = setTimeout(() => store(LS_STATE, { mode: state.mode, dim: state.dim, texts: state.texts, active: state.active }), 300);
 }
 
-/* ---------- 미리보기 크기 맞추기 (9:16 유지) ---------- */
+function titleIndex() {
+  const i = state.texts.findIndex((t) => t.title);
+  if (i >= 0) return i;
+  let best = -1;
+  state.texts.forEach((t, j) => { if (!t.box && !t.rot && (best < 0 || t.size > state.texts[best].size)) best = j; });
+  return best;
+}
+function setMode(m) {
+  drag = pinch = null;
+  if (m === 'free' && TEMPLATES[state.mode]) {
+    hits = render(ctx, state, assets);
+    hits.forEach((h) => { const t = h && state.texts[h.idx]; if (t && t.title) t.size *= h.k; });
+  }
+  state.mode = m;
+  const tpl = TEMPLATES[m];
+  if (tpl) {
+    let i = titleIndex();
+    if (i < 0) {
+      state.texts.unshift(newLayer('text', { text: '제목을 써 주세요' }));
+      syncStyles(state.texts[0]);
+      i = 0;
+    }
+    Object.assign(state.texts[i], titleStyle(m));
+    state.texts[i].styles.forEach((st) => delete st.s);
+    Object.assign(state.dim, tpl.dim, { follow: true });
+    state.active = i;
+    sel = null;
+    ta.value = cur().text;
+  }
+  changed();
+}
+$('#modes').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setMode(b.dataset.mode); });
+
 function fit() {
   const st = $('#stage');
   const cs = getComputedStyle(st);
@@ -100,7 +135,6 @@ function fit() {
 }
 new ResizeObserver(fit).observe($('#stage'));
 
-/* ---------- 탭 ---------- */
 function showTab(t) {
   if (!$(`.pane[data-pane="${t}"]`)) t = 'bg';
   tab = t;
@@ -112,7 +146,6 @@ function showTab(t) {
 }
 $('#tabbar').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
 
-/* ---------- 일반 바인딩: 세그먼트·체크·슬라이더 ---------- */
 $$('.seg[data-bind]').forEach((seg) => {
   seg.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -141,17 +174,23 @@ function syncUI() {
     if (document.activeElement !== el) el.value = getP(el.dataset.bind);
   });
   $$('[data-out]').forEach((el) => { const p = el.dataset.out; el.textContent = (fmt[p] || String)(getP(p)); });
-  const l = cur();
+  $$('#modes button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === state.mode)));
+  const l = cur(), lock = locked(l);
+  $$('[data-free]').forEach((el) => { el.hidden = lock; });
+  $('#lock-hint').hidden = !lock;
+  $('[data-add="kicker"]').hidden = state.mode !== 'free';
+  const two = !!l && l.text.trim().includes('\n');
+  $('#lead-switch').hidden = !two;
+  $('#lead-field').hidden = !two || !l.lead;
   $('#layer-edit').hidden = !l;
   $('#no-layer').hidden = !!l;
-  $('#box-field').hidden = !l || !l.box;
+  $('#box-field').hidden = !l || !l.box || lock;
   $$('[data-add]').forEach((b) => { b.disabled = state.texts.length >= MAX_LAYERS; });
   renderLayers();
   renderSwatches();
   renderSelection();
 }
 
-/* ---------- 레이어 칩 ---------- */
 function renderLayers() {
   $('#layers').replaceChildren(...state.texts.map((t, i) => {
     const b = document.createElement('button');
@@ -177,12 +216,11 @@ function select(i) {
   changed();
 }
 
-// 머리말은 고른 글자 바로 위에, 나머지는 화면 가운데에 놓는다
 $$('[data-add]').forEach((b) => b.addEventListener('click', () => {
   if (state.texts.length >= MAX_LAYERS) return;
   const kind = b.dataset.add;
   const over = {};
-  hits = render(ctx, state, assets);   // 방금 옮긴 위치까지 반영된 자리 정보로
+  hits = render(ctx, state, assets);
   const h = hits[state.active];
   if (kind === 'kicker' && h) { over.x = h.cx; over.y = h.y - 30; }
   else if (kind === 'tilt') { over.x = W * 0.72; over.y = H * 0.3; }
@@ -193,7 +231,7 @@ $$('[data-add]').forEach((b) => b.addEventListener('click', () => {
 
 $('#btn-dup').addEventListener('click', () => {
   const l = cur(); if (!l || state.texts.length >= MAX_LAYERS) return;
-  state.texts.push({ ...JSON.parse(JSON.stringify(l)), x: l.x + 40, y: l.y + 60 });
+  state.texts.push({ ...JSON.parse(JSON.stringify(l)), title: false, x: l.x + 40, y: l.y + 60 });
   state.active = -1;
   select(state.texts.length - 1);
 });
@@ -205,7 +243,7 @@ $('#btn-front').addEventListener('click', () => {
   select(state.texts.length - 1);
 });
 $('#btn-del').addEventListener('click', () => {
-  if (!cur()) return;
+  if (!cur() || locked(cur())) return;
   state.texts.splice(state.active, 1);
   const next = Math.max(0, state.active - 1);
   state.active = -1;
@@ -213,7 +251,6 @@ $('#btn-del').addEventListener('click', () => {
   else { state.active = 0; ta.value = ''; changed(); }
 });
 
-// 위치 바로가기: 세로는 실측 위치로, 딤은 따라가기가 켜져 있으면 같이
 $('#snap').addEventListener('click', (e) => {
   const b = e.target.closest('button'); const l = cur(); if (!b || !l) return;
   const v = b.dataset.v;
@@ -227,7 +264,6 @@ $('#snap').addEventListener('click', (e) => {
   changed();
 });
 
-/* ---------- 글자 입력 + 글자별 스타일 ---------- */
 const ta = $('#main-text');
 ta.value = cur() ? cur().text : '';
 
@@ -237,7 +273,6 @@ function syncStyles(l) {
   l.styles = Array.from({ length: n }, (_, i) => st[i] || {});
 }
 
-// 최대 2줄. 바뀐 구간만 찾아 글자별 스타일을 밀고 당긴다 (앞 글자 스타일을 이어받음)
 ta.addEventListener('input', () => {
   const l = cur(); if (!l) return;
   let v = ta.value;
@@ -256,7 +291,6 @@ ta.addEventListener('input', () => {
   changed();
 });
 
-// 선택 구간 (글자 단위). 색 칩을 누르면 텍스트칸이 포커스를 잃어도 기억해 둔다
 let sel = null;
 const cp = (u16) => Array.from(ta.value.slice(0, u16)).length;
 document.addEventListener('selectionchange', () => {
@@ -294,7 +328,6 @@ $('#sel-scale').addEventListener('click', (e) => {
   changed();
 });
 
-/* ---------- 색 칩 ---------- */
 const myColors = () => load(LS_COLORS, []);
 
 function swatch(c, on, mine) {
@@ -312,20 +345,47 @@ function renderSwatches() {
   const all = [...PALETTE, ...myColors()];
   const now = sel ? (l.styles[sel[0]] || {}).c || l.color : l.color;
   $('#main-swatches').replaceChildren(...all.map((c, i) => swatch(c, c.toUpperCase() === now.toUpperCase(), i >= PALETTE.length)));
-  $('#box-swatches').replaceChildren(...BOX_COLORS.map((c) => swatch(c, c === l.boxColor)));
+  $('#lead-swatches').replaceChildren(...all.map((c, i) => swatch(c, c.toUpperCase() === (l.leadColor || l.color).toUpperCase(), i >= PALETTE.length)));
+  const boxes = [...BOX_COLORS, ...myColors()];
+  $('#box-swatches').replaceChildren(...boxes.map((c, i) => swatch(c, c.toUpperCase() === l.boxColor.toUpperCase(), i >= BOX_COLORS.length)));
+  syncPick('main', now, all);
+  syncPick('lead', l.leadColor || l.color, all);
+  syncPick('box', l.boxColor, boxes);
 }
 
-$('#main-swatches').addEventListener('pointerdown', (e) => e.preventDefault());   // 텍스트 선택 유지
+function syncPick(id, now, list) {
+  const el = $(`#${id}-pick`);
+  if (document.activeElement !== el) el.value = now.toLowerCase();
+  el.parentElement.style.setProperty('--now', now);
+  el.parentElement.classList.toggle('on', !list.some((c) => c.toUpperCase() === now.toUpperCase()));
+}
+
+$('#main-swatches').addEventListener('pointerdown', (e) => e.preventDefault());
 $('#main-swatches').addEventListener('click', (e) => {
-  const b = e.target.closest('.sw'); const l = cur(); if (!b || !l) return;
-  const c = b.dataset.c;
+  const b = e.target.closest('.sw'); if (b) setMain(b.dataset.c);
+});
+function setMain(c) {
+  const l = cur(); if (!l) return;
   if (sel) applyToSel((st) => { if (c === l.color) delete st.c; else st.c = c; return st; });
   else { l.color = c; l.styles.forEach((st) => delete st.c); }
   changed();
+}
+$('#lead-swatches').addEventListener('click', (e) => {
+  const b = e.target.closest('.sw'); if (b) setLead(b.dataset.c);
 });
+function setLead(c) {
+  const l = cur(); if (!l) return;
+  l.leadColor = c;
+  const n = Array.from(l.text.split('\n')[0]).length;
+  l.styles.slice(0, n).forEach((st) => delete st.c);
+  changed();
+}
 $('#box-swatches').addEventListener('click', (e) => {
-  const b = e.target.closest('.sw'); const l = cur(); if (!b || !l) return;
-  l.boxColor = b.dataset.c; changed();
+  const b = e.target.closest('.sw'); if (b) setBox(b.dataset.c);
+});
+function setBox(c) { const l = cur(); if (l) { l.boxColor = c; changed(); } }
+[['main', setMain], ['lead', setLead], ['box', setBox]].forEach(([id, set]) => {
+  $(`#${id}-pick`).addEventListener('input', (e) => set(e.target.value.toUpperCase()));
 });
 
 $('#btn-mycolor').addEventListener('click', () => {
@@ -336,7 +396,6 @@ $('#btn-mycolor').addEventListener('click', () => {
   changed();
 });
 
-/* ---------- 배경 사진 ---------- */
 $('#file').addEventListener('change', (e) => {
   const f = e.target.files[0]; if (!f) return;
   const img = new Image();
@@ -351,9 +410,6 @@ $('#file').addEventListener('change', (e) => {
 });
 $('#btn-fit').addEventListener('click', () => { state.bg = { x: 0, y: 0, z: 1 }; changed(); });
 
-/* ---------- 미리보기에서 손가락 조작 ----------
-   글자 위에서 시작: 한 손가락 = 이동, 두 손가락 = 크기·기울기
-   빈 곳에서 시작:   한 손가락 = 사진 이동, 두 손가락 = 사진 확대 */
 const ptrs = new Map();
 let drag = null, pinch = null;
 
@@ -365,7 +421,6 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const angle = (a, b) => Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-// [배경] 탭에서는 글자를 못 집는다 — 글자가 사진을 덮고 있어도 사진만 움직이게
 const grab = (p) => (tab === 'bg' ? null : hitTest(hits, p));
 
 function startDrag(p) {
@@ -373,6 +428,7 @@ function startDrag(p) {
   if (h) {
     select(h.idx);
     const l = cur();
+    if (locked(l)) { drag = { kind: 'bg', start: p, orig: { ...state.bg } }; return; }
     drag = { kind: 'text', start: p, orig: { x: l.x, y: l.y } };
   } else {
     drag = { kind: 'bg', start: p, orig: { ...state.bg } };
@@ -404,7 +460,7 @@ cv.addEventListener('pointermove', (e) => {
       l.size = Math.round(clamp(pinch.s0 * k, 30, 300));
       let r = pinch.r0 + (angle(a, b) - pinch.a0);
       r = ((r + 180) % 360 + 360) % 360 - 180;
-      l.rot = Math.abs(r) < 3 ? 0 : Math.round(clamp(r, -45, 45));   // 0° 근처는 똑바로 붙여줌
+      l.rot = Math.abs(r) < 3 ? 0 : Math.round(clamp(r, -45, 45));
     } else {
       state.bg.z = clamp(pinch.z0 * k, 0.3, 4);
     }
@@ -417,7 +473,7 @@ cv.addEventListener('pointermove', (e) => {
   else {
     const l = cur();
     const x = drag.orig.x + dx;
-    l.x = Math.abs(x - W / 2) < 18 ? W / 2 : x;   // 가로 가운데 근처면 붙여줌
+    l.x = Math.abs(x - W / 2) < 18 ? W / 2 : x;
     l.y = drag.orig.y + dy;
   }
   draw();
@@ -426,28 +482,26 @@ function endPtr(e) {
   ptrs.delete(e.pointerId);
   if (ptrs.size < 2) pinch = null;
   if (ptrs.size === 0) { drag = null; changed(); }
-  else if (ptrs.size === 1) startDrag([...ptrs.values()][0]);   // 남은 손가락으로 이어서 끌기
+  else if (ptrs.size === 1) startDrag([...ptrs.values()][0]);
 }
 cv.addEventListener('pointerup', endPtr);
 cv.addEventListener('pointercancel', endPtr);
-// 맥: 글자 위에서 휠 = 글자 크기, 빈 곳에서 휠 = 사진 확대
+
 cv.addEventListener('wheel', (e) => {
   e.preventDefault();
   const h = grab(toCanvas(e));
   const k = Math.exp(-e.deltaY * 0.0015);
-  if (h) { select(h.idx); cur().size = Math.round(clamp(cur().size * k, 30, 300)); }
+  if (h && !locked(state.texts[h.idx])) { select(h.idx); cur().size = Math.round(clamp(cur().size * k, 30, 300)); }
   else state.bg.z = clamp(state.bg.z * k, 0.3, 4);
   changed();
 }, { passive: false });
 
-/* ---------- 피드 가이드 · 초기화 ---------- */
 $('#btn-guide').addEventListener('click', (e) => {
   const on = $('#guide').hidden;
   $('#guide').hidden = !on;
   e.currentTarget.setAttribute('aria-pressed', String(on));
 });
-// 초기화는 두 가지: 완전히 처음 상태로 / 딤·첫 글자 스타일은 남기고 사진·글자 내용만 비우기.
-// 내 스타일·내 색은 어느 쪽이든 지우지 않는다
+
 $('#btn-reset').addEventListener('click', () => { $('#reset-sheet').hidden = false; });
 $('#reset-sheet').addEventListener('click', (e) => {
   const b = e.target.closest('[data-reset]');
@@ -460,9 +514,10 @@ $('#reset-sheet').addEventListener('click', (e) => {
     Object.assign(state, fresh());
   } else {
     state.bg = { x: 0, y: 0, z: 1 };
-    const first = state.texts[0];
+    const first = state.texts[Math.max(0, titleIndex())];
     state.texts = first ? [{ ...first, text: '', styles: [] }] : [newLayer('text', { y: H * ANCHOR.bottom })];
     state.active = 0;
+    if (TEMPLATES[state.mode]) state.texts[0].title = true;
   }
   ta.value = cur() ? cur().text : '';
   sel = null;
@@ -470,8 +525,7 @@ $('#reset-sheet').addEventListener('click', (e) => {
   showTab('bg');
 });
 
-/* ---------- 내 스타일 ---------- */
-const STYLE_KEYS = ['color', 'size', 'stroke', 'weight', 'box', 'boxColor', 'rot', 'x', 'y'];
+const STYLE_KEYS = ['color', 'size', 'stroke', 'weight', 'box', 'boxColor', 'rot', 'x', 'y', 'align', 'lead', 'leadColor'];
 function renderPresets() {
   const list = load(LS_PRESETS, []);
   $('#presets').replaceChildren(...list.map((p, i) => {
@@ -490,7 +544,7 @@ $('#btn-preset-save').addEventListener('click', () => {
   const style = {};
   STYLE_KEYS.forEach((k) => { style[k] = l[k]; });
   const list = load(LS_PRESETS, []);
-  list.push({ name, dim: { ...state.dim }, style });
+  list.push({ name, mode: locked(l) ? state.mode : 'free', dim: { ...state.dim }, style });
   store(LS_PRESETS, list);
   $('#preset-name').value = '';
   renderPresets();
@@ -500,9 +554,11 @@ $('#presets').addEventListener('click', (e) => {
   const a = e.target.closest('[data-apply]'), r = e.target.closest('[data-rm]');
   if (a) {
     const p = list[a.dataset.apply];
+    if (TEMPLATES[p.mode]) setMode(p.mode);
+    else if (locked(cur())) setMode('free');
     Object.assign(state.dim, p.dim);
     const l = cur();
-    if (l && p.style) { Object.assign(l, p.style); l.styles.forEach((st) => delete st.c); }
+    if (l && p.style) { Object.assign(l, { align: 'center', lead: false }, p.style); l.styles.forEach((st) => delete st.c); }
     changed();
   } else if (r) {
     list.splice(r.dataset.rm, 1);
@@ -511,9 +567,8 @@ $('#presets').addEventListener('click', (e) => {
   }
 });
 
-/* ---------- PNG 저장 ---------- */
 $('#btn-export').addEventListener('click', async () => {
-  hits = render(ctx, state, assets);   // 대기 중인 그리기가 있어도 지금 상태로 확정 (선택 테두리는 별도 캔버스라 안 들어감)
+  hits = render(ctx, state, assets);
   const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -521,9 +576,9 @@ $('#btn-export').addEventListener('click', async () => {
   const file = new File([blob], name, { type: 'image/png' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return; }
-    catch (err) { if (err.name === 'AbortError') return; }   // 사용자가 닫은 건 그냥 끝
+    catch (err) { if (err.name === 'AbortError') return; }
   }
-  // 공유 시트가 안 되면: 이미지를 띄워 길게 눌러 저장 + 파일 받기
+
   const url = URL.createObjectURL(blob);
   $('#out-img').src = url;
   $('#out-dl').href = url;
@@ -535,12 +590,11 @@ $('#out-close').addEventListener('click', () => {
   URL.revokeObjectURL($('#out-img').src);
 });
 
-/* ---------- 시작 ---------- */
 (async function boot() {
   const dim = new Image();
   const dimReady = new Promise((r) => { dim.onload = r; dim.onerror = r; });
   dim.src = 'assets/dim.png';
-  // 글꼴이 오기 전에 그리면 엉뚱한 기본 글꼴로 저장될 수 있다 (PRD §7)
+
   await Promise.all([document.fonts.load('100px NyjoaB'), document.fonts.load('100px NyjoaR'), dimReady]);
   assets.dim = dim;
   ready = true;
