@@ -90,11 +90,13 @@ function changed() {
   saveT = setTimeout(() => store(LS_STATE, { mode: state.mode, dim: state.dim, texts: state.texts, active: state.active }), 300);
 }
 
+const plain = (t) => !t.box && Math.abs(t.rot || 0) < 10;
 function titleIndex() {
   const i = state.texts.findIndex((t) => t.title);
-  if (i >= 0) return i;
+  const other = state.texts.some((t) => !t.title && plain(t) && t.text.trim());
+  if (i >= 0 && (state.texts[i].text.trim() || !other)) return i;
   let best = -1;
-  state.texts.forEach((t, j) => { if (!t.box && !t.rot && (best < 0 || t.size > state.texts[best].size)) best = j; });
+  state.texts.forEach((t, j) => { if (plain(t) && t.text.trim() && (best < 0 || t.size > state.texts[best].size)) best = j; });
   return best;
 }
 function setMode(m) {
@@ -112,9 +114,18 @@ function setMode(m) {
       syncStyles(state.texts[0]);
       i = 0;
     }
-    Object.assign(state.texts[i], titleStyle(m));
+    const title = state.texts[i];
+    if (!title.title) {
+      state.texts = state.texts.filter((t) => !t.title);
+      i = state.texts.indexOf(title);
+    }
+    const y0 = title.y;
+    Object.assign(title, titleStyle(m));
     state.texts[i].styles.forEach((st) => delete st.s);
     Object.assign(state.dim, tpl.dim, { follow: true });
+    hits = render(ctx, state, assets);
+    const dy = title.y - y0;
+    state.texts.forEach((t) => { if (t !== title && plain(t)) t.y = clamp(t.y + dy, 80, H - 80); });
     state.active = i;
     sel = null;
     ta.value = cur().text;
@@ -149,6 +160,14 @@ $('#tabbar').addEventListener('click', (e) => { const b = e.target.closest('butt
 $$('.seg[data-bind]').forEach((seg) => {
   seg.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
+    if (seg.dataset.bind === 'dim.pos' && TEMPLATES[state.mode]) {
+      if (b.dataset.v === state.mode) return;
+      const { layers, scaleY, opacity } = state.dim;
+      setMode(b.dataset.v);
+      Object.assign(state.dim, { layers, scaleY, opacity });
+      changed();
+      return;
+    }
     setP(seg.dataset.bind, 'num' in seg.dataset ? Number(b.dataset.v) : b.dataset.v);
     changed();
   });

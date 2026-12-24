@@ -1,5 +1,5 @@
 
-const CACHE = 'nyathumb-shell-v4';
+const CACHE = 'nyathumb-shell-v5';
 const SHELL = [
   './', './index.html', './style.css', './render.js', './app.js', './manifest.json',
   './assets/dim.png', './fonts/nyjoa-B.ttf', './fonts/nyjoa-R.ttf',
